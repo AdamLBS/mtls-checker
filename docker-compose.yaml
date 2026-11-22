@@ -3,9 +3,9 @@ services:
     build: .
     restart: unless-stopped
     environment:
-      PROBE_URL: ${PROBE_URL:?Renseigner l’origine HTTPS publique de la sonde}
+      PROBE_URL: ${PROBE_URL:-https://localhost:8443}
     ports:
-      - "${PUBLIC_WEB_PORT:-443}:8080"
+      - "${PUBLIC_WEB_PORT:-443}:8088"
       - "${PUBLIC_PROBE_PORT:-8443}:8443"
     volumes:
       - ./tls:/app/tls:ro

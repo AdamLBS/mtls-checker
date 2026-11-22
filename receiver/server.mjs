@@ -473,6 +473,6 @@ for (const server of [receiver, portal]) {
 }
 receiver.listen(Number(process.env.PROBE_PORT || 8443), '0.0.0.0');
 portal.listen(
-  Number(process.env.CONSOLE_PORT || 8080),
+  Number(process.env.CONSOLE_PORT || 8088),
   process.env.CONSOLE_BIND || '0.0.0.0',
 );

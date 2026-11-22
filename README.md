@@ -23,4 +23,4 @@ Sessions and their last 50 events are kept on disk for their lifetime. The log c
 
 - Server entry point: `node receiver/server.mjs`.
 - Integration tests: `node --test test/playground.test.mjs`. They generate their certificates and data in a temporary directory and use TLS connections over loopback.
-- The archive also includes a Dockerfile, a Compose file and an example environment file for the hosting provider. The service reads `PROBE_URL`, `SERVER_CERT`, `SERVER_KEY`, `STATE_DIR`, `CONSOLE_PORT` and `PROBE_PORT`. Defaults: `https://localhost:8443`, `./tls/fullchain.pem`, `./tls/privkey.pem`, `./state`, `8080` and `8443`. Both listeners use the same server certificate. The DNS name of the public URL must be covered by it.
+- The archive also includes a Dockerfile, a Compose file and an example environment file for the hosting provider. The service reads `PROBE_URL`, `SERVER_CERT`, `SERVER_KEY`, `STATE_DIR`, `CONSOLE_PORT` and `PROBE_PORT`. Defaults: `https://localhost:8443`, `./tls/fullchain.pem`, `./tls/privkey.pem`, `./state`, `8088` and `8443`. Both listeners use the same server certificate. The DNS name of the public URL must be covered by it.
