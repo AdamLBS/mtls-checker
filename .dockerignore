@@ -1,0 +1,5 @@
+*
+!dist/
+!dist/**
+!receiver/
+!receiver/server.mjs

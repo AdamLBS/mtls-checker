@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>mTLS Lab · Test console</title>
+    <meta
+      name="description"
+      content="Check the client certificate your SaaS actually presents on an mTLS connection."
+    />
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <a class="brand" href="#console"
+          ><img src="mark.svg" width="34" height="34" alt="" />mTLS
+          <b>Lab</b></a
+        >
+        <nav aria-label="Navigation">
+          <button data-page="console" class="active">Console</button
+          ><button data-page="guide">How it works</button>
+        </nav>
+        <span id="availability" class="status" role="status">
+          <i></i><span id="connText">Checking service…</span>
+        </span>
+      </div>
+    </header>
+    <main>
+      <section class="hero">
+        <div class="intro">
+          <h1>Console <em>mTLS</em></h1>
+          <p>
+            Check the client certificate presented by your SaaS during an
+            HTTPS call.
+          </p>
+        </div>
+        <div
+          class="schematic"
+          role="img"
+          aria-label="Schematic diagram. The SaaS and the receiver exchange their certificates during the TLS handshake."
+        >
+          <div class="schematicTitle">
+            <span>TLS HANDSHAKE</span><span class="cross">＋</span>
+          </div>
+          <div class="drawing">
+            <div class="device"><i class="chip"></i><small>SaaS</small></div>
+            <canvas id="wave"></canvas>
+            <div class="device">
+              <i class="gate"></i><small>Receiver</small>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div id="consolePage">
+        <div class="viewhead">
+          <div><h2>Test bench</h2></div>
+        </div>
+        <div class="grid">
+          <section class="card formcard">
+            <div class="cardhead">
+              <span class="ico">＋</span>
+              <h3>New session</h3>
+            </div>
+            <form id="newSession">
+              <label for="name">Session name</label
+              ><input
+                id="name"
+                maxlength="64"
+                placeholder="E.g. Staging webhook"
+                required
+              />
+              <fieldset>
+                <legend>Client certificate</legend>
+                <label class="option"
+                  ><input type="radio" name="mode" value="issue" checked /><span
+                    ><strong>Generate a certificate</strong
+                    ><small
+                      >Disposable identity to import into the SaaS.</small
+                    ></span
+                  ></label
+                ><label class="option"
+                  ><input type="radio" name="mode" value="import" /><span
+                    ><strong>Use my certificate</strong
+                    ><small
+                      >Verify the identity already configured in the SaaS.</small
+                    ></span
+                  ></label
+                >
+              </fieldset>
+              <div id="importFields" hidden>
+                <label for="ca">Public CA chain (PEM)</label
+                ><textarea
+                  id="ca"
+                  placeholder="-----BEGIN CERTIFICATE-----"
+                ></textarea
+                ><label for="leaf">Public client certificate (PEM)</label
+                ><textarea
+                  id="leaf"
+                  placeholder="-----BEGIN CERTIFICATE-----"
+                ></textarea>
+              </div>
+              <button class="primary wide" id="createBtn">
+                Create a session
+              </button>
+              <div class="footnote">
+                <span aria-hidden="true">◷</span> A session stays open for
+                60 minutes.
+              </div>
+              <p role="alert" id="formError" class="error"></p>
+            </form>
+          </section>
+          <div class="right">
+            <section class="card">
+              <div class="cardhead">
+                <span class="ico dark">⌁</span>
+                <h3>Verification log</h3>
+                <button id="refresh" class="mini" hidden>Refresh</button>
+              </div>
+              <div id="journal" aria-live="polite"></div>
+            </section>
+            <section class="card recent">
+              <div class="cardhead">
+                <span class="ico neutral">≡</span>
+                <h3>Sessions in this browser</h3>
+              </div>
+              <div id="sessionList"></div>
+            </section>
+          </div>
+        </div>
+      </div>
+      <section id="guidePage" hidden>
+        <div class="viewhead"><h2>Testing your SaaS</h2></div>
+        <div class="card guide">
+          <ol>
+            <li>
+              <strong>Create a session</strong>
+              <p>
+                Choose a test certificate to generate, or provide the SaaS’s
+                public certificate and its CA chain. In the latter case, your
+                private key stays in the SaaS.
+              </p>
+            </li>
+            <li>
+              <strong>Trigger the call from the SaaS</strong>
+              <p>
+                Copy the session URL into your connector or webhook. If you
+                chose a disposable identity, import the PKCS#12 and its
+                password into the SaaS, then send a test event.
+              </p>
+            </li>
+            <li>
+              <strong>Read the result</strong>
+              <p>
+                The log shows the observed time, SHA-256 fingerprint and TLS
+                version. To check the rejection, repeat the call without a
+                certificate. The handshake error appears in the SaaS, before
+                the server can read the session URL.
+              </p>
+            </li>
+          </ol>
+          <button data-page="console" class="primary">
+            Open the test bench
+          </button>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <span><i class="tiny-mark"></i> mTLS Lab</span
+      ><span>TLS verification console</span>
+    </footer>
+    <dialog id="kitDialog">
+      <div class="modalhead">
+        <h3>Test credentials</h3>
+        <button class="close" data-close aria-label="Close">×</button>
+      </div>
+      <p>
+        Save the credentials before closing this window. The disposable
+        private key is provided only once.
+      </p>
+      <div class="downloads">
+        <button class="primary" id="p12">Download .p12</button
+        ><button class="ghost" id="pem">Certificate .pem</button
+        ><button class="ghost" id="key">Key .pem</button>
+      </div>
+      <label for="password">PKCS#12 password</label
+      ><input id="password" readonly /><button class="ghost" id="copyPass">
+        Copy password
+      </button>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>
