@@ -1,5 +1,10 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
+const STORE = 'mtls.lab.sessions.v2';
+const METHOD = {
+  'ca-signed': 'CA-signed certificate (tls_client_auth)',
+  'self-signed': 'Self-signed certificate (self_signed_tls_client_auth)',
+};
 const fromStore = (key, fallback) => {
   try {
     return JSON.parse(localStorage.getItem(key)) ?? fallback;
@@ -12,7 +17,7 @@ const put = (key, value) => {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {}
 };
-const saved = fromStore('mtls.lab.sessions', []);
+const saved = fromStore(STORE, []);
 let entries = (Array.isArray(saved) ? saved : []).filter(
   (e) => e.expires > Date.now(),
 );
@@ -21,12 +26,13 @@ let online = false,
   selected = null,
   session = null,
   kit = null,
+  kitRegistration = '',
   readError = '',
   generation = 0,
   polling = false;
 const node = (tag, content, cls) => {
   const el = document.createElement(tag);
-  if (content !== undefined) el.textContent = content;
+  if (content !== undefined && content !== null) el.textContent = content;
   if (cls) el.className = cls;
   return el;
 };
@@ -91,13 +97,16 @@ async function request(route, opts = {}) {
     credentials: 'same-origin',
     cache: 'no-store',
     ...opts,
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(30000),
   });
   const data = await res.json().catch(() => null);
-  if (!res.ok || !data)
-    throw Error(
-      data?.error || 'The management API did not return a valid response.',
+  if (!res.ok || !data) {
+    const err = Error(
+      data?.error || `The management API answered HTTP ${res.status}.`,
     );
+    err.problems = data?.problems || [];
+    throw err;
+  }
   return data;
 }
 function showAvailability(available) {
@@ -110,26 +119,73 @@ function showAvailability(available) {
 function activeEntries() {
   return entries.filter((e) => e.origin === origin && e.expires > Date.now());
 }
-document.querySelectorAll('[name=mode]').forEach(
-  (r) =>
-    (r.onchange = () => {
-      const imported =
-        document.querySelector('[name=mode]:checked').value === 'import';
-      $('importFields').hidden = !imported;
-      $('ca').required = imported;
-      $('leaf').required = imported;
-    }),
-);
+
+// ─── New session form ───────────────────────────────────────────────────────
+const choice = (name) =>
+  document.querySelector(`[name=${name}]:checked`).value;
+function syncForm() {
+  const imported = choice('source') === 'import';
+  const ca = choice('method') === 'ca-signed';
+  $('importCa').hidden = !(imported && ca);
+  $('importSelf').hidden = !(imported && !ca);
+  $('chain').required = imported && ca;
+  $('jwks').required = imported && !ca;
+}
+document
+  .querySelectorAll('[name=method],[name=source]')
+  .forEach((r) => (r.onchange = syncForm));
+syncForm();
+function showFormError(message, problems = []) {
+  const box = $('formError');
+  box.replaceChildren();
+  if (!message) return;
+  box.append(node('strong', message));
+  if (problems.length) {
+    const ul = node('ul');
+    for (const p of problems) ul.append(node('li', p));
+    box.append(ul);
+  }
+}
+function showNotice(lines) {
+  const box = $('formNotice');
+  box.replaceChildren();
+  box.hidden = !lines.length;
+  if (!lines.length) return;
+  box.append(node('strong', 'Accepted, with remarks:'));
+  const ul = node('ul');
+  for (const l of lines) ul.append(node('li', l));
+  box.append(ul);
+}
 $('newSession').onsubmit = async (ev) => {
   ev.preventDefault();
-  const mode = document.querySelector('[name=mode]:checked').value;
-  const input = { name: $('name').value.trim(), mode };
-  if (mode === 'import')
-    Object.assign(input, { ca: $('ca').value, leaf: $('leaf').value });
+  const method = choice('method');
+  const source = choice('source');
+  const input = {
+    name: $('name').value.trim(),
+    method,
+    source,
+    clientId: $('clientId').value.trim() || undefined,
+  };
+  if (source === 'import' && method === 'ca-signed') {
+    input.chain = $('chain').value;
+    if ($('leaf').value.trim()) input.certificate = $('leaf').value;
+    const dn = {};
+    document.querySelectorAll('[data-dn]').forEach((i) => {
+      if (i.value.trim()) dn[i.dataset.dn] = i.value.trim();
+    });
+    if (Object.keys(dn).length) input.subjectDn = dn;
+  }
+  if (source === 'import' && method === 'self-signed') {
+    const value = $('jwks').value.trim();
+    if (value.startsWith('{')) input.jwks = value;
+    else input.certificate = value;
+  }
   const btn = $('createBtn');
   btn.disabled = true;
-  btn.textContent = 'Creating…';
-  $('formError').textContent = '';
+  btn.textContent =
+    source === 'generate' ? 'Generating the identity…' : 'Checking…';
+  showFormError('');
+  showNotice([]);
   try {
     const data = await request('/api/sessions', {
       method: 'POST',
@@ -145,30 +201,51 @@ $('newSession').onsubmit = async (ev) => {
       token: data.token,
     };
     entries = [e, ...entries.filter((v) => v.expires > Date.now())];
-    put('mtls.lab.sessions', entries);
+    put(STORE, entries);
     showAvailability(true);
     selected = e;
     session = s;
     generation++;
     readError = '';
     render();
-    if (data.kit) {
-      kit = data.kit;
-      $('password').value = kit.password;
-      $('kitDialog').showModal();
-    } else toast('Session created.');
+    showNotice(data.warnings || []);
+    if (data.kit) openKit(data.kit, s);
+    else toast('Session created.');
   } catch (e) {
-    $('formError').textContent =
+    showFormError(
       e instanceof TypeError
         ? 'The service is unreachable. Try again in a moment.'
-        : e.message;
+        : e.message,
+      e.problems,
+    );
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Create a session';
+    btn.textContent = 'Create the session';
   }
 };
+
+// ─── Test identity dialog ───────────────────────────────────────────────────
+function openKit(k, s) {
+  kit = k;
+  const ca = s.method === 'ca-signed';
+  $('password').value = k.password;
+  $('alias').textContent = k.alias;
+  $('fullchain').hidden = !k.fullchain;
+  $('kitRegistrationHelp').textContent = ca
+    ? 'In the client settings of your identity provider, choose mTLS with a CA-signed certificate and register this chain (intermediate, then root):'
+    : 'In the client settings of your identity provider, choose mTLS with a self-signed certificate and register this JWKS:';
+  kitRegistration = ca ? s.registration.chainPem : s.registration.jwks;
+  $('kitRegistration').textContent = kitRegistration;
+  $('kitDn').textContent = ca
+    ? 'Optional Subject DN values to expect: ' +
+      Object.entries(k.subjectDn)
+        .map(([a, v]) => `${a}=${v}`)
+        .join(', ')
+    : '';
+  $('kitDialog').showModal();
+}
 function download(name, data, isBinary = false) {
-  if (!kit) return;
+  if (!data) return;
   const bytes = isBinary
     ? Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
     : data;
@@ -181,14 +258,19 @@ function download(name, data, isBinary = false) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
-$('p12').onclick = () => download('mtls-client.p12', kit.p12, true);
-$('pem').onclick = () => download('mtls-client.pem', kit.certificate);
-$('key').onclick = () => download('mtls-client-key.pem', kit.key);
-$('copyPass').onclick = () => copy(kit.password);
+$('p12').onclick = () => download('mtls-client.p12', kit?.p12, true);
+$('pem').onclick = () => download('mtls-client.pem', kit?.certificate);
+$('fullchain').onclick = () =>
+  download('mtls-client-fullchain.pem', kit?.fullchain);
+$('key').onclick = () => download('mtls-client-key.pem', kit?.key);
+$('copyPass').onclick = () => kit && copy(kit.password);
+$('copyRegistration').onclick = () => copy(kitRegistration);
 $('kitDialog').addEventListener('close', () => {
   kit = null;
   $('password').value = '';
 });
+
+// ─── Session log ────────────────────────────────────────────────────────────
 async function select(e) {
   selected = e;
   session = null;
@@ -232,6 +314,146 @@ setInterval(async () => {
     polling = false;
   }
 }, 3500);
+function facts(rows) {
+  const dl = node('dl', undefined, 'facts');
+  for (const [label, value, mono] of rows) {
+    if (value === undefined || value === null || value === '') continue;
+    dl.append(node('dt', label), node('dd', value, mono ? 'mono' : ''));
+  }
+  return dl;
+}
+function renderChecks(checks) {
+  const ul = node('ul', undefined, 'checks');
+  for (const c of checks) {
+    const li = node('li', undefined, c.ok ? 'pass' : 'fail');
+    li.append(node('span', c.ok ? '✓' : '✗', 'mark'));
+    const body = node('div');
+    body.append(node('strong', c.label), node('small', c.detail));
+    if (c.hint) body.append(node('small', c.hint, 'hint'));
+    li.append(body);
+    ul.append(li);
+  }
+  return ul;
+}
+function renderEvent(e) {
+  const item = node('div', undefined, 'event');
+  const head = node('div', undefined, 'row-between');
+  head.append(
+    node(
+      'span',
+      e.ok ? 'Accepted' : 'Rejected',
+      e.ok ? 'pill ok' : 'pill bad',
+    ),
+    node('small', humanTime(e.at)),
+  );
+  item.append(
+    head,
+    node(
+      'div',
+      `${e.http.method} ${e.http.path}${e.http.query || ''} · ${e.tls.protocol} · from ${e.client.ip}`,
+      'digest mono',
+    ),
+  );
+  if (!e.ok) item.append(node('p', e.reason, 'reason'));
+  item.append(renderChecks(e.checks));
+  const tech = node('details', undefined, 'tech');
+  tech.append(node('summary', 'Technical details'));
+  const c = e.certificate;
+  tech.append(
+    facts([
+      ['TLS', `${e.tls.protocol} · ${e.tls.cipher || '?'}`],
+      ['SNI', e.tls.sni],
+      ['Content-Type', e.http.contentType],
+      ['Body', `${e.http.bodyBytes} bytes (not stored)`],
+      ['client_id', e.http.clientId, true],
+      ['grant_type', e.http.grantType, true],
+      ['User-Agent', e.http.userAgent],
+      ['Subject', c?.subject ?? 'No certificate presented'],
+      ['Issuer', c?.issuer],
+      ['Serial', c?.serial, true],
+      ['Validity', c && `${c.notBefore} → ${c.notAfter}`],
+      ['Key', c?.key],
+      ['Key Usage', c && (c.keyUsage?.join(', ') || 'absent')],
+      ['Ext. Key Usage', c && (c.extendedKeyUsage?.join(', ') || 'absent')],
+      ['SHA-256', c?.sha256, true],
+      ['x5t#S256', c?.x5tS256, true],
+      ['Receipt', e.id, true],
+    ]),
+  );
+  item.append(tech);
+  return item;
+}
+function renderConfig(s) {
+  const box = node('div', undefined, 'line');
+  box.append(node('h4', 'What this session checks'));
+  const t = s.registration;
+  const ca = s.method === 'ca-signed';
+  const rows = [['Method', METHOD[s.method]]];
+  if (ca) {
+    rows.push(
+      [
+        'Chain',
+        t.chain
+          .map((c, i) => `${i + 1}. ${c.subject} (until ${c.notAfter.slice(0, 10)})`)
+          .join('\n'),
+      ],
+      [
+        'Subject DN',
+        t.subjectDn
+          ? Object.entries(t.subjectDn)
+              .map(([a, v]) => `${a}=${v}`)
+              .join(', ')
+          : 'Not checked',
+      ],
+      [
+        'Rules',
+        'Issued by chain certificate 1 · chains to the root · EKU clientAuth · KU digitalSignature · validity',
+      ],
+    );
+  } else {
+    rows.push(
+      ['JWKS', t.keys.map((k) => `${k.kty} kid ${k.kid || '(none)'}`).join('\n')],
+      [
+        'Rules',
+        'Self-signed · public key in the JWKS · EKU clientAuth · KU digitalSignature · validity',
+      ],
+    );
+  }
+  rows.push(['client_id', t.clientId || 'Not checked', !!t.clientId]);
+  if (s.certificate) rows.push(['Certificate', s.certificate.subject]);
+  box.append(facts(rows));
+  const actions = node('div', undefined, 'downloads');
+  if (t.chainPem)
+    actions.append(button('Copy the chain', () => copy(t.chainPem)));
+  if (t.jwks) actions.append(button('Copy the JWKS', () => copy(t.jwks)));
+  box.append(actions);
+  return box;
+}
+function renderHandshakes(list) {
+  const box = node('div', undefined, 'line');
+  box.append(
+    node('h4', 'TLS handshake failures on the probe'),
+    node(
+      'small',
+      'These failures happen before the URL is read, so they cannot be tied to a session: they come from every client of the probe.',
+    ),
+  );
+  const ul = node('ul', undefined, 'checks');
+  for (const f of list) {
+    const li = node('li', undefined, 'fail');
+    li.append(node('span', '✗', 'mark'));
+    const body = node('div');
+    body.append(
+      node('strong', `${humanTime(f.at)} · ${f.ip}`),
+      node('small', f.reason),
+    );
+    if (f.code) body.append(node('small', f.code, 'mono'));
+    li.append(body);
+    ul.append(li);
+  }
+  box.append(ul);
+  return box;
+}
 function render() {
   const journal = $('journal');
   journal.replaceChildren();
@@ -253,7 +475,7 @@ function render() {
       node(
         'p',
         readError ||
-          'Create a session to get its endpoint and follow the calls from your SaaS.',
+          'Create a session to get its URL, then call it from your client with its certificate.',
       ),
     );
     journal.append(c);
@@ -263,13 +485,15 @@ function render() {
     const row = node('div', undefined, 'row-between');
     row.append(
       node('h3', session.name),
+      node('span', session.expires > Date.now() ? 'Open' : 'Expired', 'pill'),
+    );
+    c.append(
+      row,
       node(
-        'span',
-        session.expires > Date.now() ? 'Open' : 'Expired',
-        'pill',
+        'small',
+        `${METHOD[session.method]} · ${session.source === 'generate' ? 'generated identity' : 'imported'} · expires at ${humanTime(session.expires)}`,
       ),
     );
-    c.append(row, node('small', 'Expires at ' + humanTime(session.expires)));
     const endpoint = node('div', undefined, 'endpoint');
     endpoint.append(
       node('code', session.url),
@@ -279,51 +503,25 @@ function render() {
       endpoint,
       node(
         'small',
-        'Configure this URL in the SaaS, then trigger its call.',
+        'Call this URL from your client in place of the identity provider endpoint. Any sub-path is accepted, e.g. …/oauth2/token.',
       ),
     );
-    const fp = node('div', undefined, 'line');
-    fp.append(
-      node('small', 'Expected SHA-256 fingerprint'),
-      node('div', session.fingerprint, 'digest mono'),
-    );
-    c.append(fp);
     if (readError) c.append(node('p', readError, 'error'));
+    c.append(renderConfig(session));
     const list = node('div', undefined, 'line');
-    list.append(node('h3', 'Observed calls'));
-    if (!session.events.length) {
+    list.append(node('h4', `Calls received (${session.events.length})`));
+    if (!session.events.length)
       list.append(
         node(
           'p',
-          'Waiting for the first call. A TLS handshake failure happens before the URL is read and does not appear in this log.',
+          'Waiting for the first call. Every call that completes the TLS handshake is logged here, with or without a certificate.',
           'emptyrow',
         ),
       );
-    }
-    for (const e of session.events) {
-      const item = node('div', undefined, 'event');
-      const r = node('div', undefined, 'row-between');
-      r.append(
-        node(
-          'span',
-          e.ok ? 'Certificate accepted' : 'Certificate rejected',
-          e.ok ? 'pill ok' : 'pill bad',
-        ),
-        node('small', humanTime(e.at)),
-      );
-      item.append(
-        r,
-        node(
-          'div',
-          e.method + ' · ' + e.protocol + ' · Serial ' + e.serial,
-          'digest mono',
-        ),
-        node('div', 'SHA-256 ' + e.fingerprint, 'digest mono'),
-        node('div', 'Receipt ' + e.id, 'digest mono'),
-      );
-      list.append(item);
-    }
+    for (const e of session.events) list.append(renderEvent(e));
     c.append(list);
+    if (session.handshakeFailures?.length)
+      c.append(renderHandshakes(session.handshakeFailures));
     journal.append(c);
   }
   const list = $('sessionList');
@@ -415,7 +613,7 @@ render();
 async function checkAvailability() {
   try {
     const health = await request('/api/health');
-    showAvailability(health.service === 'mtls-lab' && health.version === 1);
+    showAvailability(health.service === 'mtls-lab' && health.version === 2);
   } catch {
     showAvailability(false);
   }

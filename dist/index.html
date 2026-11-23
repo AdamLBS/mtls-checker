@@ -6,7 +6,7 @@
     <title>mTLS Lab · Test console</title>
     <meta
       name="description"
-      content="Check the client certificate your SaaS actually presents on an mTLS connection."
+      content="Check that the client certificate your app presents on an mTLS call meets the requirements of an identity provider."
     />
     <link rel="icon" href="mark.svg" />
     <link rel="stylesheet" href="style.css" />
@@ -33,23 +33,24 @@
         <div class="intro">
           <h1>Console <em>mTLS</em></h1>
           <p>
-            Check the client certificate presented by your SaaS during an
-            HTTPS call.
+            Check that your client presents a certificate your identity
+            provider will accept, before you configure it there. Every call
+            is logged with the rules that passed or failed.
           </p>
         </div>
         <div
           class="schematic"
           role="img"
-          aria-label="Schematic diagram. The SaaS and the receiver exchange their certificates during the TLS handshake."
+          aria-label="Schematic diagram. Your client and the probe exchange their certificates during the TLS handshake."
         >
           <div class="schematicTitle">
             <span>TLS HANDSHAKE</span><span class="cross">＋</span>
           </div>
           <div class="drawing">
-            <div class="device"><i class="chip"></i><small>SaaS</small></div>
+            <div class="device"><i class="chip"></i><small>Client</small></div>
             <canvas id="wave"></canvas>
             <div class="device">
-              <i class="gate"></i><small>Receiver</small>
+              <i class="gate"></i><small>Probe</small>
             </div>
           </div>
         </div>
@@ -69,47 +70,128 @@
               ><input
                 id="name"
                 maxlength="64"
-                placeholder="E.g. Staging webhook"
+                placeholder="E.g. Staging token client"
                 required
               />
               <fieldset>
-                <legend>Client certificate</legend>
+                <legend>Client authentication method</legend>
                 <label class="option"
-                  ><input type="radio" name="mode" value="issue" checked /><span
-                    ><strong>Generate a certificate</strong
+                  ><input
+                    type="radio"
+                    name="method"
+                    value="ca-signed"
+                    checked
+                  /><span
+                    ><strong>CA-signed certificate</strong
                     ><small
-                      >Disposable identity to import into the SaaS.</small
+                      >tls_client_auth. Client certificate issued by an
+                      intermediate CA, itself issued by a root. The chain, the
+                      key usages and, optionally, the Subject DN are
+                      checked.</small
                     ></span
                   ></label
                 ><label class="option"
-                  ><input type="radio" name="mode" value="import" /><span
-                    ><strong>Use my certificate</strong
+                  ><input type="radio" name="method" value="self-signed" /><span
+                    ><strong>Self-signed certificate</strong
                     ><small
-                      >Verify the identity already configured in the SaaS.</small
+                      >self_signed_tls_client_auth. Self-signed client
+                      certificate, registered as a JWKS.</small
                     ></span
                   ></label
                 >
               </fieldset>
-              <div id="importFields" hidden>
-                <label for="ca">Public CA chain (PEM)</label
-                ><textarea
-                  id="ca"
+              <fieldset>
+                <legend>Client certificate</legend>
+                <label class="option"
+                  ><input
+                    type="radio"
+                    name="source"
+                    value="generate"
+                    checked
+                  /><span
+                    ><strong>Generate a test identity</strong
+                    ><small
+                      >A compliant certificate and key for your client, and
+                      the chain or JWKS to register.</small
+                    ></span
+                  ></label
+                ><label class="option"
+                  ><input type="radio" name="source" value="import" /><span
+                    ><strong>Use my certificate</strong
+                    ><small
+                      >Paste what you register at your identity provider.
+                      Your private key stays in your client.</small
+                    ></span
+                  ></label
+                >
+              </fieldset>
+              <div id="importCa" hidden>
+                <label for="chain">Certificate chain (PEM)</label>
+                <small class="fieldhint"
+                  >As registered: the intermediate that issues the client
+                  certificate first, the root last.</small
+                >
+                <textarea
+                  id="chain"
                   placeholder="-----BEGIN CERTIFICATE-----"
-                ></textarea
-                ><label for="leaf">Public client certificate (PEM)</label
-                ><textarea
+                ></textarea>
+                <label for="leaf">Client certificate (PEM, optional)</label>
+                <small class="fieldhint"
+                  >Checked right away against the rules.</small
+                >
+                <textarea
                   id="leaf"
                   placeholder="-----BEGIN CERTIFICATE-----"
                 ></textarea>
+                <details class="more">
+                  <summary>Expected Subject DN (optional)</summary>
+                  <small class="fieldhint"
+                    >Fill only the attributes your identity provider is set to
+                    compare.</small
+                  >
+                  <div class="dn">
+                    <label>CN<input data-dn="CN" maxlength="128" /></label>
+                    <label>O<input data-dn="O" maxlength="128" /></label>
+                    <label>OU<input data-dn="OU" maxlength="128" /></label>
+                    <label>C<input data-dn="C" maxlength="128" /></label>
+                    <label>ST<input data-dn="ST" maxlength="128" /></label>
+                    <label>L<input data-dn="L" maxlength="128" /></label>
+                    <label class="span2"
+                      >Email<input data-dn="Email" maxlength="128"
+                    /></label>
+                  </div>
+                </details>
               </div>
+              <div id="importSelf" hidden>
+                <label for="jwks">JWKS (JSON) or self-signed certificate (PEM)</label>
+                <small class="fieldhint"
+                  >The registered JWKS, for example
+                  {"keys":[{"kty":"RSA","use":"sig","kid":…,"x5c":[…]}]}.</small
+                >
+                <textarea
+                  id="jwks"
+                  placeholder='{"keys": [ … ]}'
+                ></textarea>
+              </div>
+              <label for="clientId">Expected client_id (optional)</label>
+              <input
+                id="clientId"
+                maxlength="256"
+                placeholder="Client ID of the OAuth / OIDC client"
+              />
+              <small class="fieldhint"
+                >The certificate must belong to the client_id sent in the
+                request body.</small
+              >
               <button class="primary wide" id="createBtn">
-                Create a session
+                Create the session
               </button>
               <div class="footnote">
                 <span aria-hidden="true">◷</span> A session stays open for
                 60 minutes.
               </div>
-              <p role="alert" id="formError" class="error"></p>
+              <div role="alert" id="formError" class="error"></div>
+              <div id="formNotice" class="note" hidden></div>
             </form>
           </section>
           <div class="right">
@@ -132,35 +214,82 @@
         </div>
       </div>
       <section id="guidePage" hidden>
-        <div class="viewhead"><h2>Testing your SaaS</h2></div>
+        <div class="viewhead"><h2>Testing your mTLS client</h2></div>
         <div class="card guide">
           <ol>
             <li>
-              <strong>Create a session</strong>
+              <strong>Pick the client authentication method</strong>
               <p>
-                Choose a test certificate to generate, or provide the SaaS’s
-                public certificate and its CA chain. In the latter case, your
-                private key stays in the SaaS.
+                CA-signed (tls_client_auth) or self-signed
+                (self_signed_tls_client_auth), as configured for the client at
+                your identity provider.
               </p>
             </li>
             <li>
-              <strong>Trigger the call from the SaaS</strong>
+              <strong>Generate an identity, or paste yours</strong>
               <p>
-                Copy the session URL into your connector or webhook. If you
-                chose a disposable identity, import the PKCS#12 and its
-                password into the SaaS, then send a test event.
+                A generated identity gives the files for your client
+                (PKCS#12, PEM certificate and key) and what to register at the
+                identity provider (certificate chain or JWKS). A pasted chain
+                or JWKS that breaks a rule is refused, with each problem
+                listed.
+              </p>
+            </li>
+            <li>
+              <strong>Call the session URL from your client</strong>
+              <p>
+                Use it in place of the identity provider endpoint, for example
+                its token endpoint. Any sub-path is accepted, so you can keep
+                …/oauth2/token. Send the usual request: POST,
+                application/x-www-form-urlencoded body with client_id and
+                grant_type=client_credentials.
               </p>
             </li>
             <li>
               <strong>Read the result</strong>
               <p>
-                The log shows the observed time, SHA-256 fingerprint and TLS
-                version. To check the rejection, repeat the call without a
-                certificate. The handshake error appears in the SaaS, before
-                the server can read the session URL.
+                Every call that completes the TLS handshake is logged, with or
+                without a certificate, with each rule and the reason of a
+                rejection. The probe answers 200 when every rule passes, 401
+                invalid_client otherwise, with the same details in JSON.
               </p>
             </li>
           </ol>
+          <h3>Rules checked</h3>
+          <ul class="rules">
+            <li>
+              <strong>CA-signed chain</strong> — PEM, at least one
+              intermediate and a self-signed root, ordered from the issuing
+              intermediate to the root. The client certificate is issued by
+              the first certificate of the chain.
+            </li>
+            <li>
+              <strong>Client certificate</strong> — Extended Key Usage
+              clientAuth (1.3.6.1.5.5.7.3.2), Key Usage digitalSignature,
+              currently valid.
+            </li>
+            <li>
+              <strong>Subject DN</strong> (CA-signed, optional) — CN, O, OU,
+              C, ST, L and Email are compared with the expected values.
+            </li>
+            <li>
+              <strong>Self-signed</strong> — the certificate is self-signed
+              and its public key is in the JWKS (kty, use, kid, x5c, alg, n,
+              e).
+            </li>
+            <li>
+              <strong>client_id</strong> (optional) — sent in the request and
+              equal to the expected value.
+            </li>
+          </ul>
+          <p class="note">
+            Java, Scala and Go clients only send a certificate whose issuer is
+            in the server's list of acceptable CAs. Identity providers usually
+            do not list self-signed certificates there, and neither does the
+            probe: with a self-signed certificate, force the client to send
+            it, otherwise the log shows “Client certificate presented” as
+            failed.
+          </p>
           <button data-page="console" class="primary">
             Open the test bench
           </button>
@@ -169,26 +298,39 @@
     </main>
     <footer>
       <span><i class="tiny-mark"></i> mTLS Lab</span
-      ><span>TLS verification console</span>
+      ><span>mTLS client verification console</span>
     </footer>
     <dialog id="kitDialog">
       <div class="modalhead">
-        <h3>Test credentials</h3>
+        <h3>Test identity</h3>
         <button class="close" data-close aria-label="Close">×</button>
       </div>
       <p>
-        Save the credentials before closing this window. The disposable
-        private key is provided only once.
+        Save the files before closing this window. The private key is
+        provided only once.
       </p>
+      <h4>1 · For your client</h4>
       <div class="downloads">
-        <button class="primary" id="p12">Download .p12</button
+        <button class="primary" id="p12">PKCS#12 (.p12)</button
         ><button class="ghost" id="pem">Certificate .pem</button
-        ><button class="ghost" id="key">Key .pem</button>
+        ><button class="ghost" id="fullchain">Certificate + intermediate .pem</button
+        ><button class="ghost" id="key">Private key .pem</button>
       </div>
-      <label for="password">PKCS#12 password</label
-      ><input id="password" readonly /><button class="ghost" id="copyPass">
-        Copy password
-      </button>
+      <label for="password">PKCS#12 password</label>
+      <div class="inline">
+        <input id="password" readonly /><button class="ghost" id="copyPass">
+          Copy
+        </button>
+      </div>
+      <small class="fieldhint"
+        >Keystore alias <code id="alias"></code>. Legacy PKCS#12 encryption,
+        readable by Java 8+, Windows and macOS.</small
+      >
+      <h4>2 · For your identity provider</h4>
+      <p id="kitRegistrationHelp"></p>
+      <pre id="kitRegistration"></pre>
+      <button class="ghost" id="copyRegistration">Copy</button>
+      <p id="kitDn" class="fieldhint"></p>
     </dialog>
     <div id="toast" role="status" hidden></div>
   </body>
