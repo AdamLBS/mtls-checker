@@ -306,31 +306,23 @@
         <button class="close" data-close aria-label="Close">×</button>
       </div>
       <p>
-        Save the files before closing this window. The private key is
-        provided only once.
+        Save the files before closing this window. The private key and its
+        password are provided only once.
       </p>
-      <h4>1 · For your client</h4>
-      <div class="downloads">
-        <button class="primary" id="p12">PKCS#12 (.p12)</button
-        ><button class="ghost" id="pem">Certificate .pem</button
-        ><button class="ghost" id="fullchain">Certificate + intermediate .pem</button
-        ><button class="ghost" id="key">Private key .pem</button>
-      </div>
-      <label for="password">PKCS#12 password</label>
-      <div class="inline">
-        <input id="password" readonly /><button class="ghost" id="copyPass">
-          Copy
-        </button>
-      </div>
+      <div id="kitSummary"></div>
+      <h4>1 · Client identity: for the key store of your client</h4>
       <small class="fieldhint"
-        >Keystore alias <code id="alias"></code>. Legacy PKCS#12 encryption,
-        readable by Java 8+, Windows and macOS.</small
+        >Pick one format: the .p12 file, the single PEM file, or the
+        certificate and key files.</small
       >
-      <h4>2 · For your identity provider</h4>
+      <div id="kitFiles" class="files"></div>
+      <h4>2 · Registration at your identity provider</h4>
       <p id="kitRegistrationHelp"></p>
+      <div id="kitRegistrationFacts"></div>
       <pre id="kitRegistration"></pre>
       <button class="ghost" id="copyRegistration">Copy</button>
-      <p id="kitDn" class="fieldhint"></p>
+      <h4>3 · Trust the probe: for the trusted certificates of your client</h4>
+      <div id="kitTrust"></div>
     </dialog>
     <div id="toast" role="status" hidden></div>
   </body>

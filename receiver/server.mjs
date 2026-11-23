@@ -453,8 +453,7 @@ async function openssl(work, env = {}) {
       });
     const read = (name, encoding = "utf8") =>
       fs.readFile(path.join(dir, name), encoding);
-    const write = (name, data) => fs.writeFile(path.join(dir, name), data);
-    return await work({ run, read, write });
+    return await work({ run, read });
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -469,7 +468,7 @@ async function generateIdentity(method, id) {
   const rsa = ["-newkey", "rsa:2048", "-nodes"];
   const password = randomBytes(16).toString("hex");
   return openssl(
-    async ({ run, read, write }) => {
+    async ({ run, read }) => {
       let chain = [];
       if (method === "self-signed") {
         await run("req", "-x509", "-config", "lab.cnf", "-extensions", "selfsigned", ...rsa, "-days", "1", "-subj", subj, "-keyout", "client.key", "-out", "client.pem");
@@ -483,23 +482,34 @@ async function generateIdentity(method, id) {
           new X509Certificate(await read("issuing.pem")).toString(),
           new X509Certificate(await read("root.pem")).toString(),
         ];
-        await write("chain.pem", chain.join(""));
       }
-      // SHA1/3DES PKCS#12 encryption: the format every keystore reads
-      // (Java 8, macOS, Windows), unlike OpenSSL 3's AES default.
-      await run("pkcs12", "-export", "-inkey", "client.key", "-in", "client.pem", ...(chain.length ? ["-certfile", "chain.pem"] : []), "-name", P12_ALIAS, "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1", "-passout", "env:LAB_P12", "-out", "client.p12");
+      // A single entry (key + client certificate, no CA certificates): some
+      // keystore readers (BouncyCastle) list CA certificates as extra entries,
+      // and tools that pick "the first entry" then find no key. SHA1/3DES
+      // encryption: the format every keystore reads (Java 8, macOS, Windows),
+      // unlike OpenSSL 3's AES default.
+      await run("pkcs12", "-export", "-inkey", "client.key", "-in", "client.pem", "-name", P12_ALIAS, "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1", "-passout", "env:LAB_P12", "-out", "client.p12");
       const leaf = new X509Certificate(await read("client.pem"));
+      const privateKey = await read("client.key");
       return {
         leaf,
         chain,
         subjectDn,
         kit: {
           alias: P12_ALIAS,
+          // Name proposed for the key / certificate entries in the systems
+          // the developer configures (one per session, version 1).
+          suggestedAlias: `mtls-lab-${short}`,
+          fileStem: `mtls-${short}`,
+          keyType: keyLabel(leaf.publicKey),
           password,
           p12: await read("client.p12", "base64"),
-          key: await read("client.key"),
+          key: privateKey,
           certificate: leaf.toString(),
           fullchain: chain.length ? leaf.toString() + chain[0] : null,
+          // Key then certificate in one unencrypted PEM, for tools that import
+          // "a PEM file" holding both.
+          bundle: privateKey + leaf.toString(),
         },
       };
     },
@@ -1088,6 +1098,8 @@ const portal = https.createServer(
           version: 2,
           probeOrigin: publicProbe.origin,
         });
+      if (req.method === "GET" && url.pathname === "/api/probe-certificate")
+        return json(res, 200, probeCertificate);
       if (req.method === "POST" && url.pathname === "/api/sessions") {
         if (!/^application\/json\b/i.test(req.headers["content-type"] || ""))
           throw fail(415, "JSON required.");
@@ -1181,6 +1193,28 @@ for (const server of [receiver, portal]) {
 }
 
 // ─── Startup ────────────────────────────────────────────────────────────────
+// The chain the probe presents, so the console can tell what a client must
+// trust: the root that issued the last certificate sent (or the self-signed
+// certificate itself).
+const probeCertificate = (() => {
+  const blocks = pemBlocks(cert.toString());
+  const chain = (blocks.length ? blocks : [cert]).map((pem) => new X509Certificate(pem));
+  const last = chain.at(-1);
+  const selfSigned = isSelfSigned(chain[0]);
+  return {
+    host: publicProbe.hostname,
+    selfSigned,
+    trustAnchor: isSelfSigned(last) ? oneLine(last.subject) : oneLine(last.issuer),
+    chain: chain.map((x) => ({
+      subject: oneLine(x.subject),
+      issuer: oneLine(x.issuer),
+      notAfter: iso(x.validTo),
+      sha256: fingerprint(x),
+    })),
+    pem: chain.map((x) => x.toString()).join(""),
+    leafPem: chain[0].toString(),
+  };
+})();
 function inspectServerCertificate() {
   const blocks = pemBlocks(cert.toString());
   const leaf = new X509Certificate(blocks[0] ?? cert);

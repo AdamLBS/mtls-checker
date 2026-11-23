@@ -876,9 +876,55 @@ dialog h4 {
 .sessionBody .downloads {
   margin: 4px 0 0;
 }
-.inline {
-  display: flex;
-  gap: 8px;
+.files {
+  display: grid;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+.file {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.file > small {
+  display: block;
+  margin: 6px 0 2px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+.file strong {
+  display: block;
+  font-size: 0.9rem;
+}
+.filename {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.file .facts {
+  margin-bottom: 0;
+}
+.copyable {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.copyable code {
+  overflow-wrap: anywhere;
+  background: #eff3ec;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.copyable .mini {
+  margin-left: 0;
+  padding: 2px 7px;
+  font-size: 0.72rem;
+}
+#kitSummary .facts {
+  background: #f2f8e9;
+  border-radius: 8px;
+  padding: 10px 12px;
 }
 #kitRegistration {
   max-height: 220px;

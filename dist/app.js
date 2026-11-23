@@ -25,7 +25,6 @@ const origin = location.origin;
 let online = false,
   selected = null,
   session = null,
-  kit = null,
   kitRegistration = '',
   readError = '',
   generation = 0,
@@ -225,24 +224,175 @@ $('newSession').onsubmit = async (ev) => {
 };
 
 // ─── Test identity dialog ───────────────────────────────────────────────────
+// One card per file of the kit, with what an import form asks for: format,
+// alias, key index, passwords.
+const P12_ALIAS = 'mtls-client';
+const PROBE_ALIAS = 'mtls-lab-probe';
+const aliasFor = (s) => 'mtls-lab-' + s.id.slice(0, 8);
+let probeCert = null;
+function copyable(value) {
+  const wrap = node('span', undefined, 'copyable');
+  wrap.append(node('code', value), button('Copy', () => copy(value), 'mini'));
+  return wrap;
+}
+function fileCard(name, title, description, rows, data, binary = false) {
+  const card = node('div', undefined, 'file');
+  const head = node('div', undefined, 'row-between');
+  const label = node('div');
+  label.append(node('strong', title), node('code', name, 'filename'));
+  head.append(label, button('Download', () => download(name, data, binary)));
+  card.append(head, node('small', description), facts(rows));
+  return card;
+}
 function openKit(k, s) {
-  kit = k;
   const ca = s.method === 'ca-signed';
-  $('password').value = k.password;
-  $('alias').textContent = k.alias;
-  $('fullchain').hidden = !k.fullchain;
+  const stem = k.fileStem;
+  const cert = s.certificate;
+  $('kitSummary').replaceChildren(
+    facts([
+      ['Alias to use', copyable(k.suggestedAlias)],
+      ['Version', '1'],
+      ['Key', `${k.keyType}, generated for this session`],
+      ['Certificate', cert.subject],
+      ['Valid until', cert.notAfter],
+    ]),
+  );
+  const files = [
+    fileCard(
+      `${stem}.p12`,
+      'Key store (PKCS#12)',
+      'Private key and client certificate in one password-protected file. Import it where the client asks for a key store (PKCS12, .p12, .pfx).',
+      [
+        ['Format', 'PKCS12'],
+        ['Alias in the file', copyable(k.alias)],
+        ['Key index', '1: the file holds a single entry (leave empty if optional)'],
+        ['Keystore password', copyable(k.password)],
+        ['Key password', 'Same as the keystore password'],
+        ['Encryption', 'PBE-SHA1-3DES, MAC SHA-1 (readable by Java 8+, Windows, macOS)'],
+      ],
+      k.p12,
+      true,
+    ),
+    fileCard(
+      `${stem}-key-and-cert.pem`,
+      'Private key + certificate (PEM)',
+      'One PEM file holding the private key, then the client certificate, for import forms that take a single PEM file.',
+      [
+        ['Content', 'PRIVATE KEY (PKCS#8), then CERTIFICATE'],
+        ['Password', 'None (unencrypted)'],
+      ],
+      k.bundle,
+    ),
+    fileCard(
+      `${stem}-cert.pem`,
+      'Client certificate (PEM)',
+      'The public certificate alone, for tools that take the certificate and the key as separate files.',
+      [
+        ['Subject', cert.subject],
+        ['Issuer', cert.issuer],
+        ['SHA-256', cert.sha256, true],
+      ],
+      k.certificate,
+    ),
+  ];
+  if (k.fullchain)
+    files.push(
+      fileCard(
+        `${stem}-fullchain.pem`,
+        'Certificate + intermediate (PEM)',
+        'For clients that must send the issuing intermediate during the handshake. The probe does not need it.',
+        [['Content', 'Client certificate, then issuing intermediate']],
+        k.fullchain,
+      ),
+    );
+  files.push(
+    fileCard(
+      `${stem}-key.pem`,
+      'Private key (PEM)',
+      'The private key alone, to pair with the certificate file. Keep it secret.',
+      [
+        ['Type', k.keyType],
+        ['Format', 'PKCS#8 PEM (BEGIN PRIVATE KEY), unencrypted'],
+        ['Pair with', `${stem}-cert.pem`],
+      ],
+      k.key,
+    ),
+    node(
+      'small',
+      'If an import form asks for a key ID (kid) used to sign JWTs, leave it empty: mTLS does not use it.',
+      'fieldhint',
+    ),
+  );
+  $('kitFiles').replaceChildren(...files);
   $('kitRegistrationHelp').textContent = ca
-    ? 'In the client settings of your identity provider, choose mTLS with a CA-signed certificate and register this chain (intermediate, then root):'
-    : 'In the client settings of your identity provider, choose mTLS with a self-signed certificate and register this JWKS:';
+    ? 'In the client settings of your identity provider, choose mTLS with a CA-signed certificate (tls_client_auth) and register this chain:'
+    : 'In the client settings of your identity provider, choose mTLS with a self-signed certificate (self_signed_tls_client_auth) and register this JWKS:';
   kitRegistration = ca ? s.registration.chainPem : s.registration.jwks;
+  $('kitRegistrationFacts').replaceChildren(
+    facts([
+      ['Alias to use', copyable(`${k.suggestedAlias}-${ca ? 'chain' : 'jwks'}`)],
+      [
+        'Content',
+        ca
+          ? 'Issuing intermediate, then root (2 PEM certificates)'
+          : `JWKS with 1 ${k.keyType} key, kid ${s.registration.keys[0].kid}`,
+      ],
+      [
+        'Subject DN (optional)',
+        ca
+          ? Object.entries(k.subjectDn)
+              .map(([a, v]) => `${a}=${v}`)
+              .join(', ')
+          : null,
+      ],
+    ]),
+  );
   $('kitRegistration').textContent = kitRegistration;
-  $('kitDn').textContent = ca
-    ? 'Optional Subject DN values to expect: ' +
-      Object.entries(k.subjectDn)
-        .map(([a, v]) => `${a}=${v}`)
-        .join(', ')
-    : '';
+  $('kitTrust').replaceChildren(renderTrust());
   $('kitDialog').showModal();
+}
+// What a client must trust to accept the probe's server certificate.
+function renderTrust() {
+  const box = node('div');
+  const p = probeCert;
+  if (!p) {
+    box.append(node('small', 'The probe certificate could not be loaded.', 'fieldhint'));
+    return box;
+  }
+  box.append(
+    node(
+      'small',
+      p.selfSigned
+        ? 'The probe uses a self-signed server certificate: your client must trust it explicitly. Add the probe certificate to its trusted certificates.'
+        : 'The probe presents a public certificate chain that most clients already trust. If yours only trusts an explicit list of certificates, add the root below: it does not change when the probe certificate is renewed. Otherwise add the probe certificate itself, and replace it at each renewal.',
+      'fieldhint',
+    ),
+    facts([
+      ['Host', p.host],
+      ['Root to trust', p.trustAnchor],
+      ['Alias to use', copyable(PROBE_ALIAS)],
+      [
+        'Probe certificate',
+        `${p.chain[0].subject} · until ${p.chain[0].notAfter.slice(0, 10)}`,
+      ],
+      ['Chain sent', p.chain.map((c, i) => `${i}. ${c.subject}`).join('\n')],
+    ]),
+  );
+  const actions = node('div', undefined, 'downloads');
+  actions.append(
+    button('Probe certificate .pem', () => download(`${p.host}.pem`, p.leafPem)),
+    button('Probe chain .pem', () => download(`${p.host}-chain.pem`, p.pem)),
+  );
+  box.append(actions);
+  if (!p.selfSigned)
+    box.append(
+      node(
+        'small',
+        `The root “${p.trustAnchor}” is not sent by the probe: download it from its certificate authority's website.`,
+        'fieldhint',
+      ),
+    );
+  return box;
 }
 function download(name, data, isBinary = false) {
   if (!data) return;
@@ -258,16 +408,11 @@ function download(name, data, isBinary = false) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
-$('p12').onclick = () => download('mtls-client.p12', kit?.p12, true);
-$('pem').onclick = () => download('mtls-client.pem', kit?.certificate);
-$('fullchain').onclick = () =>
-  download('mtls-client-fullchain.pem', kit?.fullchain);
-$('key').onclick = () => download('mtls-client-key.pem', kit?.key);
-$('copyPass').onclick = () => kit && copy(kit.password);
 $('copyRegistration').onclick = () => copy(kitRegistration);
+// The cards hold the private key and its password: drop them on close.
 $('kitDialog').addEventListener('close', () => {
-  kit = null;
-  $('password').value = '';
+  $('kitFiles').replaceChildren();
+  $('kitSummary').replaceChildren();
 });
 
 // ─── Session log ────────────────────────────────────────────────────────────
@@ -318,9 +463,28 @@ function facts(rows) {
   const dl = node('dl', undefined, 'facts');
   for (const [label, value, mono] of rows) {
     if (value === undefined || value === null || value === '') continue;
-    dl.append(node('dt', label), node('dd', value, mono ? 'mono' : ''));
+    const dd = node('dd', undefined, mono ? 'mono' : '');
+    if (value instanceof Node) dd.append(value);
+    else dd.textContent = value;
+    dl.append(node('dt', label), dd);
   }
   return dl;
+}
+function renderIdentity(s) {
+  const box = node('div', undefined, 'line');
+  box.append(
+    node('h4', 'Client identity (from the kit)'),
+    facts([
+      ['Alias to use', copyable(aliasFor(s))],
+      ['Version', '1'],
+      ['Alias in the .p12', copyable(P12_ALIAS)],
+      ['Key index', '1 (single entry)'],
+      ['Passwords', 'Keystore and key share the password shown once in the kit'],
+      ['Certificate', s.certificate.subject],
+      ['SHA-256', s.certificate.sha256, true],
+    ]),
+  );
+  return box;
 }
 function renderChecks(checks) {
   const ul = node('ul', undefined, 'checks');
@@ -508,6 +672,13 @@ function render() {
     );
     if (readError) c.append(node('p', readError, 'error'));
     c.append(renderConfig(session));
+    if (session.source === 'generate' && session.certificate)
+      c.append(renderIdentity(session));
+    if (probeCert) {
+      const trust = node('div', undefined, 'line');
+      trust.append(node('h4', 'Trust the probe (server certificate)'), renderTrust());
+      c.append(trust);
+    }
     const list = node('div', undefined, 'line');
     list.append(node('h4', `Calls received (${session.events.length})`));
     if (!session.events.length)
@@ -619,6 +790,12 @@ async function checkAvailability() {
   }
 }
 checkAvailability();
+request('/api/probe-certificate')
+  .then((data) => {
+    probeCert = data;
+    render();
+  })
+  .catch(() => {});
 setInterval(() => {
   if (!document.hidden) checkAvailability();
 }, 30000);

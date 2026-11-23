@@ -11,6 +11,7 @@ A single Node.js instance serves the console and the API over HTTPS on one port,
 | `GET /` | Shared web **console** |
 | `POST /api/sessions` | Creates a one-hour session and returns the test URL, the read token and, for a generated identity, the test kit |
 | `GET /api/sessions/{id}` | Reads the session and its log with `Authorization: Bearer {token}` |
+| `GET /api/probe-certificate` | Public certificate chain of the probe and the root a client must trust |
 | `/probe/{id}[/any/path]` on the mTLS port | Checks the client certificate and answers `200` (accepted) or `401 invalid_client`, with every check in JSON |
 
 ### Client authentication methods
@@ -24,12 +25,25 @@ Both methods can also check an expected `client_id`, read from an `application/x
 
 Each method has two sources:
 
-- `generate`: the lab issues a compliant RSA 2048 identity (root CA → issuing CA → client certificate, or a self-signed certificate). The kit contains a PKCS#12 bundle (alias `mtls-client`, SHA1/3DES encryption readable by Java 8+, Windows and macOS), the PEM certificate, the certificate with its intermediate, the private key, and the chain or JWKS to register at the identity provider. Generation keys are ephemeral and the private key is returned only once.
+- `generate`: the lab issues a compliant RSA 2048 identity (root CA → issuing CA → client certificate, or a self-signed certificate). Generation keys are ephemeral and the private key is returned only once. The console describes each file of the kit with what an import form asks for:
+
+  | File | Content | Import settings |
+  | --- | --- | --- |
+  | `mtls-{id}.p12` | PKCS#12, a single entry: private key + client certificate | Format `PKCS12`, alias in the file `mtls-client`, key index `1`, key password = keystore password, SHA1/3DES encryption (Java 8+, Windows, macOS) |
+  | `mtls-{id}-key-and-cert.pem` | Private key (PKCS#8) then client certificate | Single PEM file, no password |
+  | `mtls-{id}-cert.pem` | Client certificate | To pair with the key file |
+  | `mtls-{id}-fullchain.pem` | Client certificate + issuing intermediate (CA-signed) | For clients that must send the intermediate |
+  | `mtls-{id}-key.pem` | Private key, PKCS#8, unencrypted | To pair with the certificate file |
+  | Chain or JWKS | What to register at the identity provider | — |
+
+  Suggested aliases: `mtls-lab-{id}` (version 1) for the client key, `mtls-lab-{id}-chain` or `mtls-lab-{id}-jwks` for the registration, `mtls-lab-probe` for the probe certificate in a trust list. A key ID (kid) for JWT signing is not used by mTLS. `{id}` is the first 8 characters of the session ID.
 - `import`: the developer pastes the chain (and optionally the client certificate to pre-check) or the JWKS (or the self-signed certificate, from which the JWKS is derived). Input that breaks a rule is refused with the list of problems. The private key stays in the client.
 
 ### Handshake behavior
 
 The probe requests a client certificate but does not enforce it during the handshake: every call that completes TLS reaches the session log, including one without a certificate or with an untrusted one, and is answered with `401`. The acceptable CA list sent in the CertificateRequest contains the CA-signed chains of the active sessions plus a placeholder CA, never a self-signed client certificate. Like on most identity providers, a Java, Scala or Go client that does not force-send its self-signed certificate therefore sends nothing, and the log says so.
+
+A client that only trusts an explicit list of certificates must trust the probe: the console shows the chain the probe sends, the root to trust (not sent by the probe when it is public) and downloads for the probe certificate and chain.
 
 Handshake failures (client rejecting the server certificate, no common TLS version, plain HTTP…) happen before the URL is read: they are logged on the server and listed in the console for every session, with a masked IP.
 

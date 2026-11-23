@@ -169,7 +169,19 @@ test('The lab applies mTLS client authentication rules and logs every call', asy
   assert.equal(chain[1].subject, chain[1].issuer, 'root is self-signed');
   assert.equal(alice.kit.alias, 'mtls-client');
   assert.match(alice.kit.subjectDn.CN, /^client-/);
+  const short = alice.session.id.slice(0, 8);
+  assert.equal(alice.kit.suggestedAlias, 'mtls-lab-' + short);
+  assert.equal(alice.kit.fileStem, 'mtls-' + short);
+  assert.equal(alice.kit.keyType, 'RSA 2048');
+  assert.equal(alice.kit.bundle, alice.kit.key + alice.kit.certificate);
   const client = { cert: alice.kit.certificate, key: alice.kit.key };
+  const probeCertificate = (await request(web + '/api/probe-certificate')).data;
+  assert.equal(
+    new X509Certificate(probeCertificate.leafPem).fingerprint256,
+    new X509Certificate(ca).fingerprint256,
+  );
+  assert.equal(probeCertificate.selfSigned, true);
+  assert.equal(probeCertificate.trustAnchor, 'CN=localhost');
 
   const anonymous = await call(url);
   assert.equal(anonymous.status, 401);
